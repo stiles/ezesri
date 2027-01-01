@@ -102,14 +102,14 @@ ezesri aims to be:
 ### UX-focused enhancements (status)
 
 1.  **Better CLI UX (Partial)**: NDJSON writes to stdout. Still open: read URLs from a file or stdin, `--dry-run`.
-2.  **Streaming/NDJSON export (Complete)**: Stream features to newline-delimited GeoJSON to handle very large layers with low memory use.
+2.  **Streaming/NDJSON export (Partial)**: Writes newline-delimited GeoJSON, but loads the whole layer into memory first. True streaming is still open.
 3.  **Validation and report (Open)**: Emit a simple report alongside outputs (feature counts, skipped features, missing fields).
 4.  **Parallel bulk export (Complete)**: `--workers` fetches multiple layers concurrently.
 5.  **Output packaging (Open)**: Zip shapefiles automatically; optional `--gzip` for GeoJSON.
 6.  **Field selection helpers (Open)**: Support patterns like `--fields *,-shape_area,-shape_len` and sampling via `--top N`.
 7.  **GeoParquet/Parquet output (Complete)**: Writes GeoParquet for spatial layers and Parquet for non-spatial tables.
-8.  **CRS controls (Open)**: Add `--out-sr` in CLI and API with clear errors when reprojection data is missing.
-9.  **Domain decoding (Open)**: Replace coded domain values with aliases on export.
+8.  **CRS controls (Complete, 0.4.0)**: `--out-sr` in the CLI and `out_sr` in the API.
+9.  **Domain decoding (Complete, 0.4.0)**: Coded domain values are replaced with their labels on export.
 10. **Retry/backoff options (Open)**: Make retry, backoff and rate limit settings configurable.
 11. **Caching (Open)**: Optional local cache using ETag/Last-Modified to skip unchanged layers.
 
@@ -130,7 +130,9 @@ capability.
   every extraction would now only add a round-trip, so `get_count()` and
   `ezesri count` remain as an explicit, user-invoked pre-flight instead. One
   residual gap: a server that truncates *without* setting `exceededTransferLimit`
-  is still undetected, and `ezesri count` is the manual check for that.
+  is still undetected, and `ezesri count` is the manual check for that. That gap
+  applies to the ID list only: since 0.4.1, short feature batches are detected and
+  the missing rows requested again.
 - **`--where` passed as `None`**: the CLI always forwards `where=where`, which
   overrides the `'1=1'` default when the flag is omitted. `requests` drops `None`
   params, so the query goes out with no where clause at all and some servers
@@ -180,14 +182,102 @@ capability.
     permit and inspection services routinely split parent features from child
     tables. Add `--with-related` to fetch and join them, plus attachment download
     for the PDFs and photos hanging off code-enforcement layers.
-7.  **Shared writer, and a Lambda that imports the library**: Format-writing logic
-    is duplicated between `cli.py` and `extract.py`, and `web/lambda/handler.py` is
-    a third independent implementation that has already diverged — it has feature
-    caps and lat/lon CSV columns the library lacks, and lacks the retries the
-    library has. A shared `ezesri.write(df, path, format)` collapses the
-    duplication and gives the web app domain decoding for free.
+7.  **Shared writer, and shared Lambda code**: now tracked in phase 6. The writer is
+    step 5. Sharing code with the Lambda is deferred, because importing `ezesri`
+    also loads geopandas.
 8.  **Resumable bulk export**: A failure 40 layers into a 60-layer service loses
     everything. The manifest from item 4 makes resume nearly free.
 
-Suggested sequencing: 5a and features 1-3 ship together as a "trustworthy,
-usable output" release; then 4 and 7; then 5.
+Phase 6 comes before the open items above. After it, take 4, then 5.
+
+## Phase 6 - Reliability and maintenance
+
+From an architecture audit on 2027-01-01. The structure suits the project, so there
+is no rewrite here. Most of this work makes failures visible and removes duplicated
+code. IDs (C1, S3 and so on) are the audit's: C is critical, S significant, R a
+refinement and O optional.
+
+### Step 1: Data loss fixes (Complete, 0.4.1)
+
+- C1: shapefile export works on layers with date fields.
+- C2: batches are capped at `maxRecordCount`, and missing rows are requested again.
+- C4: bulk export no longer overwrites layers that share a name, and it exports
+  tables or reports them as skipped.
+- S6, in part: a `parquet` extra, and `geopandas>=1.0`.
+
+### Step 2: Web fixes (Open, next)
+
+The API changes need a manual `sam deploy`.
+
+- C5: `web/lambda/handler.py` skips failed batches and still returns 200, writes
+  blank CSV lines for tables, and crashes on a null `maxRecordCount`. Fail the
+  request when a batch fails, and read `attributes` for tables.
+- C6: "Use layer extent" in `FilterOptions.tsx` sends native coordinates as WGS84.
+  Show it only for WGS84 layers, or remove it.
+- S1: accept only Esri layer URLs on public hosts, including after redirects. Add
+  throttling and a concurrency cap, and stop returning raw exception text.
+- S2: the function stops at 29 seconds, but single requests may wait up to 120 and
+  the cap is 100,000 features. Track a time budget, return a clear error that points
+  to the CLI, and lower the cap to what finishes.
+- R1: delete `handler-streaming.py`, its template and the `Dockerfile`, after
+  confirming nothing deployed uses them.
+- R2: remove the Shapely layer, which the handler never imports.
+
+### Step 3: Tests and CI (Partial)
+
+Do this before the refactoring in step 5.
+
+- S7: `tests/test_export.py` (0.4.1) covers bulk export and every `fetch` format
+  except `.gdb`. Still open: Lambda tests, a marker for the one test that needs the
+  live network, and CI on Python 3.9 and a current version plus `next build`.
+
+### Step 4: Visible failures (Open, 0.5.0)
+
+Ship these together, because both change CLI behavior. Scripts that now "succeed"
+on a failed export will start failing, so the changelog needs to say so clearly.
+
+- C3: `extract_layer` returns an empty frame when metadata cannot be fetched, and
+  failed saves and failed bulk layers exit 0. Raise on metadata failure, exit nonzero
+  on errors, and return per-layer results from `bulk_export`. A layer that is
+  genuinely empty should still exit 0.
+- S8: status messages go to stdout, which breaks piping `--format ndjson` and
+  `metadata --json`. Send CLI status to stderr and use `logging` in the library.
+
+### Step 5: Structure (Open)
+
+- S3: one `write(df, path, format)` in `ezesri/writers.py`, used by `fetch` and
+  `bulk_export`. Plain `if` branches are enough.
+- S5: use `requests.Session` with urllib3 `Retry`, and do not retry a 404. POST ID
+  queries so large `--geometry` filters fit, with a GET fallback for older servers.
+  Stop paging when a page adds no new IDs. Reset the rate limiter after a bulk export.
+- S6, the rest: convert columns that mix labels with unmapped codes to text so
+  Parquet can write them. Write `.gdb` through `OpenFileGDB`, then drop `fiona` if
+  nothing else needs it.
+- R5: split `http.py` and `decode.py` out of `utils.py` while doing the above.
+
+### Step 6: Docs, site and cleanup (Open)
+
+- S9: the website's usage page documents `bulk_fetch()`, which does not exist. Render
+  `docs/*.md` in the Next.js site, retire MkDocs, and redirect the Read the Docs links.
+  Remove the shapefile claims from the web READMEs.
+- S10: upgrade from Next.js 14 to a supported version.
+- R3: `generate_directory.py` cuts category names short, so `real_estate` becomes
+  "Real" and "Law" is split from "Law Enforcement". Use the full filename.
+- R4: the catalog is 34 MB in git and 5.9 MB compressed per directory visit. Ship a
+  slim index, which 5b item 5 can also use, and load layer details on demand.
+- R6: warn or raise when a `--geometry` file has more than one feature. Only the first
+  is used today.
+- R7: `publish.sh` says "Git status is clean" after a dirty override and passes the
+  PyPI token on the command line. Fix the message and use trusted publishing.
+- R8: remove the unused `truncate_field_names` and the tracked
+  `web/lambda/.aws-sam/build.toml`, and fix the 0.1.0 changelog date.
+- O1: consider a Python lockfile for development and CI.
+- O2: stop describing NDJSON export as streaming in the README and docs until it is.
+
+### Deferred until there is a need
+
+- Sharing HTTP and paging code with the Lambda (S4)
+- Async downloads
+- Background jobs for large web exports
+- Resumable bulk export (5b item 8)
+- Plugin or class-based writers
