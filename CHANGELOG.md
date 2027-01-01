@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.1] - Unreleased
+## [0.4.1] - 2027-01-01
 
 ### Fixed
 - **Shapefile export failed on layers with date fields**: `fetch` forced the `fiona` engine, which refuses datetime fields, so the date parsing added in 0.4.0 meant no file was written. Dates now save as text such as `2025/01/01 00:00:00+00`, because shapefiles have no datetime type.
