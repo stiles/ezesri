@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - Unreleased
+
+### Fixed
+- **Shapefile export failed on layers with date fields**: `fetch` forced the `fiona` engine, which refuses datetime fields, so the date parsing added in 0.4.0 meant no file was written. Dates now save as text such as `2025/01/01 00:00:00+00`, because shapefiles have no datetime type.
+- **Large `batch_size` values silently dropped rows**: a batch above the server's `maxRecordCount` came back truncated. Batches are now capped at `maxRecordCount`, missing features are requested again, and a warning is issued if the server still does not return them.
+- **Bulk export overwrote layers that share a name**: repeated names now get their layer ID appended, such as `Parcels_0` and `Parcels_1`. Unique names are unchanged.
+- **Bulk export ignored standalone tables**: they are now exported to CSV, Parquet and NDJSON, and listed as skipped for spatial-only formats.
+- The object ID field is now detected on older MapServer layers that do not advertise `objectIdField`.
+
+### Added
+- A `parquet` extra (`pip install "ezesri[parquet]"`) that installs `pyarrow`, which Parquet and GeoParquet export need.
+
+### Changed
+- Requires `geopandas>=1.0`, whose default file engine can write dates to shapefiles.
+
 ## [0.4.0] - 2026-09-06
 
 ### Fixed

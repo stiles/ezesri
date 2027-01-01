@@ -112,7 +112,7 @@ def metadata(url, as_json):
 @click.option('--geometry', help="Path to a GeoJSON file or a raw GeoJSON string for spatial filtering.")
 @click.option('--spatial-rel', default='esriSpatialRelIntersects', type=click.Choice(['esriSpatialRelIntersects', 'esriSpatialRelContains', 'esriSpatialRelWithin']), help="Spatial relationship for filtering.")
 @click.option('--out-sr', default=4326, type=int, help="WKID of the output spatial reference. Defaults to 4326 (WGS84).")
-@click.option('--batch-size', type=int, default=None, help="Features per request (default: min of server maxRecordCount and 1000).")
+@click.option('--batch-size', type=int, default=None, help="Features per request (default: 1000; never exceeds the server's maxRecordCount).")
 @click.option('--raw-codes', is_flag=True, help="Keep Esri coded values instead of decoding them to their labels.")
 @click.option('--raw-dates', is_flag=True, help="Keep Esri date fields as raw epoch milliseconds.")
 @click.option('--codebook', help="Write a JSON codebook of coded values and date fields to this path.")
@@ -183,8 +183,8 @@ def fetch(url, out, format, where, bbox, geometry, spatial_rel, out_sr, batch_si
                 gdf.to_file(out, driver='GeoJSON')
                 click.echo(f"Successfully saved layer to {out}")
             elif format == 'shapefile':
-                # Use the 'fiona' engine to avoid warnings about truncated field names.
-                gdf.to_file(out, engine='fiona')
+                # Not engine='fiona': it refuses to write datetime fields to shapefiles.
+                gdf.to_file(out, driver='ESRI Shapefile')
                 click.echo(f"Successfully saved shapefile to {out}")
             elif format == 'csv':
                 # For CSV, we drop the geometry if it exists.
@@ -196,8 +196,8 @@ def fetch(url, out, format, where, bbox, geometry, spatial_rel, out_sr, batch_si
                 df_to_save = gdf.drop(columns='geometry', errors='ignore')
                 try:
                     df_to_save.to_parquet(out)
-                except Exception as e:
-                    raise click.UsageError(f"Writing Parquet requires pyarrow or fastparquet. Error: {e}")
+                except ImportError as e:
+                    raise click.UsageError(f"Writing Parquet requires pyarrow. Run: pip install 'ezesri[parquet]'. Error: {e}")
                 click.echo(f"Successfully saved Parquet to {out}")
             elif format == 'geoparquet':
                 if not is_spatial:
@@ -207,8 +207,8 @@ def fetch(url, out, format, where, bbox, geometry, spatial_rel, out_sr, batch_si
                     click.echo(f"Warning: Dropped {dropped} features with null/empty geometry before writing.")
                 try:
                     cleaned_gdf.to_parquet(out)
-                except Exception as e:
-                    raise click.UsageError(f"Writing GeoParquet requires geopandas with pyarrow. Error: {e}")
+                except ImportError as e:
+                    raise click.UsageError(f"Writing GeoParquet requires pyarrow. Run: pip install 'ezesri[parquet]'. Error: {e}")
                 click.echo(f"Successfully saved GeoParquet to {out}")
             elif format == 'ndjson':
                 # Allow stdout when out is not provided or '-'
@@ -295,7 +295,7 @@ def count(url, where, bbox, geometry, spatial_rel):
 @click.option('--geometry', help="Path to a GeoJSON file or a raw GeoJSON string for spatial filtering.")
 @click.option('--spatial-rel', default='esriSpatialRelIntersects', type=click.Choice(['esriSpatialRelIntersects', 'esriSpatialRelContains', 'esriSpatialRelWithin']), help="Spatial relationship for filtering.")
 @click.option('--out-sr', default=4326, type=int, help="WKID of the output spatial reference. Defaults to 4326 (WGS84).")
-@click.option('--batch-size', type=int, default=None, help="Features per request (default: min of server maxRecordCount and 1000).")
+@click.option('--batch-size', type=int, default=None, help="Features per request (default: 1000; never exceeds the server's maxRecordCount).")
 @click.option('--raw-codes', is_flag=True, help="Keep Esri coded values instead of decoding them to their labels.")
 @click.option('--raw-dates', is_flag=True, help="Keep Esri date fields as raw epoch milliseconds.")
 @click.option('--codebooks', is_flag=True, help="Write a <layer>.codebook.json next to each layer's output.")
