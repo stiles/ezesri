@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ezesri"
-version = "0.4.0"
+version = "0.4.1"
 description = "A lightweight Python package for extracting data from Esri REST API endpoints."
 readme = "README.md"
 license = { text = "MIT" }
@@ -13,7 +13,7 @@ keywords = ["esri", "gis", "geospatial", "arcgis", "rest-api"]
 requires-python = ">=3.9"
 dependencies = [
     "requests",
-    "geopandas",
+    "geopandas>=1.0",
     "pandas",
     "click",
     "tqdm",
@@ -38,7 +38,8 @@ Changelog = "https://github.com/stiles/ezesri/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 docs = ["mkdocs", "mkdocs-material"]
-test = ["pytest", "pytest-mock"]
+parquet = ["pyarrow"]
+test = ["pytest", "pytest-mock", "pyarrow"]
 
 [project.scripts]
 ezesri = "ezesri.cli:cli"

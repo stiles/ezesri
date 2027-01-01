@@ -2,6 +2,8 @@ import geopandas as gpd
 import pandas as pd
 import json
 import os
+import warnings
+from collections import Counter
 from typing import Optional, Union
 from .utils import (
     make_request,
@@ -269,6 +271,28 @@ def _fetch_all_object_ids(url: str, query_params: dict, oid_field: str = 'OBJECT
     return all_ids
 
 
+def _object_id_field(metadata: dict) -> str:
+    """Returns the layer's object ID field. Older MapServers only mark it by type."""
+    if metadata.get('objectIdField'):
+        return metadata['objectIdField']
+    for field in metadata.get('fields') or []:
+        if field.get('type') == 'esriFieldTypeOID' and field.get('name'):
+            return field['name']
+    return 'OBJECTID'
+
+
+def _missing_object_ids(batch: list, features: list, oid_field: str) -> Optional[list]:
+    """Returns the requested IDs absent from features, or None if features carry no IDs."""
+    returned = set()
+    for feature in features:
+        values = feature.get('properties') or feature.get('attributes') or {}
+        oid = values.get(oid_field, feature.get('id'))
+        if oid is None:
+            return None
+        returned.add(str(oid))
+    return [oid for oid in batch if str(oid) not in returned]
+
+
 def _query_features_batch(
     url: str,
     object_ids: list,
@@ -276,8 +300,56 @@ def _query_features_batch(
     has_geometry: bool,
     query_format: str,
     out_sr: int = 4326,
+    oid_field: str = 'OBJECTID',
 ) -> list:
-    """Fetch one batch of features by object ID. Raises EsriLayerError on failure."""
+    """Fetch one batch of features by object ID. Raises EsriLayerError on failure.
+
+    A response can hold fewer features than requested, either because the server
+    truncated it or because rows were deleted since the IDs were listed. Missing
+    IDs are requested again until the server returns nothing more for them.
+    """
+    features = _post_features_query(
+        url, object_ids, where, has_geometry, query_format, out_sr
+    )
+    if len(features) >= len(object_ids):
+        return features
+
+    missing = _missing_object_ids(object_ids, features, oid_field)
+    if missing is None:
+        # No way to tell which rows are absent, so let the caller shrink the batch
+        raise EsriLayerError(
+            f"Server returned {len(features)} of {len(object_ids)} requested features"
+        )
+
+    while missing:
+        more = _post_features_query(
+            url, missing, where, has_geometry, query_format, out_sr
+        )
+        still_missing = _missing_object_ids(missing, more, oid_field)
+        if still_missing is None or len(still_missing) >= len(missing):
+            break
+        features = features + more
+        missing = still_missing
+
+    if missing:
+        warnings.warn(
+            f"{len(missing)} of {len(object_ids)} requested features were not returned "
+            f"by {url}. They may have been deleted during the download. "
+            f"First missing ID: {missing[0]}",
+            stacklevel=2,
+        )
+    return features
+
+
+def _post_features_query(
+    url: str,
+    object_ids: list,
+    where: str,
+    has_geometry: bool,
+    query_format: str,
+    out_sr: int,
+) -> list:
+    """Send one feature query by object ID and return whatever features come back."""
     params = {
         'f': query_format,
         'where': where,
@@ -295,7 +367,7 @@ def _query_features_batch(
         raise EsriLayerError(f"Failed to fetch a batch from {url}: {e}") from e
 
     _raise_for_esri_error(features_json, f"Error fetching batch from {url}")
-    return features_json.get('features', [])
+    return features_json.get('features') or []
 
 
 def _fetch_features_adaptive(
@@ -306,6 +378,7 @@ def _fetch_features_adaptive(
     query_format: str,
     batch_size: int,
     out_sr: int = 4326,
+    oid_field: str = 'OBJECTID',
 ) -> list:
     """Download features in batches, halving batch size when a request fails."""
     all_features = []
@@ -318,7 +391,8 @@ def _fetch_features_adaptive(
             batch = object_ids[i:i + size]
             try:
                 features = _query_features_batch(
-                    url, batch, where, has_geometry, query_format, out_sr=out_sr
+                    url, batch, where, has_geometry, query_format,
+                    out_sr=out_sr, oid_field=oid_field,
                 )
             except EsriLayerError as e:
                 if size <= 1:
@@ -368,7 +442,8 @@ def extract_layer(
         decode_domains: Replace Esri coded values with their labels. Defaults to True.
         parse_dates: Convert Esri date fields to timestamps. Defaults to True.
         batch_size: Optional per-request feature count. Defaults to the lesser of the
-            layer's maxRecordCount and 1000. On failure the batch is halved and retried.
+            layer's maxRecordCount and 1000, and never exceeds maxRecordCount. On
+            failure the batch is halved and retried.
 
     Returns:
         A GeoDataFrame or DataFrame containing the features from the layer.
@@ -388,12 +463,12 @@ def extract_layer(
     _raise_for_esri_error(metadata, f"Esri layer metadata request failed for {url}")
 
     has_geometry = metadata.get('geometryType') is not None
-    advertised_max = metadata.get('maxRecordCount') or DEFAULT_MAX_BATCH_SIZE
-    if batch_size is not None:
-        max_record_count = max(1, batch_size)
-    else:
-        max_record_count = max(1, min(int(advertised_max), DEFAULT_MAX_BATCH_SIZE))
-    oid_field = metadata.get('objectIdField') or 'OBJECTID'
+    max_record_count = batch_size if batch_size is not None else DEFAULT_MAX_BATCH_SIZE
+    if metadata.get('maxRecordCount'):
+        # Servers truncate anything larger than this
+        max_record_count = min(max_record_count, int(metadata['maxRecordCount']))
+    max_record_count = max(1, max_record_count)
+    oid_field = _object_id_field(metadata)
 
     empty = gpd.GeoDataFrame() if has_geometry else pd.DataFrame()
 
@@ -429,6 +504,7 @@ def extract_layer(
         query_format=query_format,
         batch_size=max_record_count,
         out_sr=out_sr,
+        oid_field=oid_field,
     )
 
     # 3. Create DataFrame or GeoDataFrame
@@ -459,6 +535,36 @@ def extract_layer(
 
     return df
 
+SPATIAL_ONLY_FORMATS = ('geojson', 'shapefile', 'gdb', 'gpkg', 'geoparquet')
+
+
+def _unique_layer_names(layers: list) -> dict:
+    """
+    Maps each layer ID to an output name that no other layer shares.
+
+    Names that are already unique are unchanged. Repeated names all get their layer
+    ID appended. Comparison ignores case because many filesystems do.
+    """
+    names = {
+        layer['id']: (layer.get('name') or f"layer_{layer['id']}")
+        .replace(" ", "_").replace("/", "-")
+        for layer in layers
+    }
+    counts = Counter(name.lower() for name in names.values())
+    used = {name for name, count in counts.items() if count == 1}
+
+    for layer_id, name in names.items():
+        if counts[name.lower()] == 1:
+            continue
+        candidate = f"{name}_{layer_id}"
+        while candidate.lower() in used:
+            candidate = f"{candidate}_{layer_id}"
+        used.add(candidate.lower())
+        names[layer_id] = candidate
+
+    return names
+
+
 def bulk_export(
     service_url: str,
     output_dir: str,
@@ -476,7 +582,10 @@ def bulk_export(
     batch_size: Optional[int] = None,
 ):
     """
-    Discovers and exports all layers from a MapServer or FeatureServer.
+    Discovers and exports all layers and tables from a MapServer or FeatureServer.
+
+    Tables have no geometry, so they are only exported to 'csv', 'parquet' and
+    'ndjson'. Layers that share a name get their layer ID appended to the output name.
 
     Args:
         service_url: The base URL of the Esri service.
@@ -533,7 +642,7 @@ def bulk_export(
             return False
 
         layer_id = layer['id']
-        layer_name = layer.get('name', f"layer_{layer_id}").replace(" ", "_").replace("/", "-")
+        layer_name = layer_names[layer_id]
         layer_url = f"{service_url}/{layer_id}"
 
         print(f"--- Processing layer: {layer_name} (ID: {layer_id}) ---")
@@ -562,7 +671,7 @@ def bulk_export(
 
             is_spatial = isinstance(df, gpd.GeoDataFrame)
 
-            if not is_spatial and output_format in ['geojson', 'shapefile', 'gdb', 'gpkg', 'geoparquet']:
+            if not is_spatial and output_format in SPATIAL_ONLY_FORMATS:
                 print(f"Cannot save non-spatial layer {layer_name} as {output_format}. Skipping.")
                 return False
 
@@ -621,7 +730,21 @@ def bulk_export(
             print(f"Failed to process layer {layer_name} (ID: {layer_id}). Error: {e}")
             return False
 
-    layers = service_metadata['layers']
+    layers = list(service_metadata['layers'] or [])
+    tables = service_metadata.get('tables') or []
+    if tables and output_format in SPATIAL_ONLY_FORMATS:
+        names = ', '.join(str(t.get('name') or t['id']) for t in tables)
+        print(
+            f"Skipping {len(tables)} non-spatial table(s) that cannot be saved as "
+            f"{output_format}: {names}. Use csv, parquet or ndjson to export them."
+        )
+    else:
+        layers += tables
+
+    layer_names = _unique_layer_names(
+        [layer for layer in layers if layer.get('type') != 'Group Layer']
+    )
+
     if workers <= 1:
         for layer in layers:
             process_layer(layer)

@@ -37,6 +37,12 @@ Many tools exist for interacting with Esri services, but they often come with tr
 pip install ezesri
 ```
 
+Parquet and GeoParquet export also need `pyarrow`:
+
+```bash
+pip install "ezesri[parquet]"
+```
+
 ### Quickstart
 
 Here's a simple example of how to use `ezesri` as a library to extract data and metadata.
@@ -170,7 +176,8 @@ Object ID queries page past the ArcGIS 1,000,000-ID transfer limit automatically
 so layers larger than 1M features extract in full. Feature batches default to the
 lesser of the server's advertised `maxRecordCount` and 1,000, and halve on failure
 before retrying — servers often advertise a `maxRecordCount` they cannot actually
-serialize with geometry attached. Override it if you need to:
+serialize with geometry attached. You can set a different size, though it never
+exceeds the server's `maxRecordCount`:
 
 ```bash
 ezesri fetch <URL> --batch-size 250 --format geojson --out output.geojson
