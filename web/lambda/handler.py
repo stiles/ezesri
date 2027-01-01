@@ -25,6 +25,9 @@ logger.setLevel(logging.INFO)
 # Feature count limit to prevent timeout/payload issues on massive layers
 MAX_FEATURES = 100000
 
+# Features per request when a layer does not advertise maxRecordCount
+DEFAULT_BATCH_SIZE = 1000
+
 # S3 configuration
 s3_client = boto3.client('s3')
 EXPORT_BUCKET = os.environ.get('EXPORT_BUCKET')
@@ -153,6 +156,22 @@ def summarize_metadata(metadata: dict) -> dict:
     }
 
 
+def _incomplete_export_error(fetched: int, total: int) -> Dict[str, Any]:
+    """Error for an export that cannot be completed. Partial data is never returned."""
+    return {
+        "error": f"The Esri server failed after {fetched:,} of {total:,} features, so the export was cancelled rather than returned incomplete. Try again, add a filter, or use the Python CLI: pip install ezesri"
+    }
+
+
+def _table_row_to_feature(row: dict) -> dict:
+    """Converts an Esri JSON table row to a GeoJSON Feature with no geometry."""
+    return {
+        "type": "Feature",
+        "geometry": None,
+        "properties": row.get('attributes') or {}
+    }
+
+
 def extract_layer(
     url: str,
     where: str = '1=1',
@@ -170,7 +189,7 @@ def extract_layer(
         return {"error": metadata["error"]}
     
     has_geometry = metadata.get('geometryType') is not None
-    max_record_count = metadata.get('maxRecordCount', 1000)
+    max_record_count = metadata.get('maxRecordCount') or DEFAULT_BATCH_SIZE
     
     # Get object IDs first
     params = {
@@ -234,13 +253,25 @@ def extract_layer(
             features_json = r.json()
         except requests.exceptions.RequestException as e:
             logger.error(f"Failed to fetch batch: {e}")
-            continue
+            return _incomplete_export_error(len(all_features), total_features)
         
         if 'error' in features_json:
             logger.error(f"Esri error in batch: {features_json['error']}")
-            continue
+            return _incomplete_export_error(len(all_features), total_features)
         
-        features = features_json.get('features', [])
+        features = features_json.get('features') or []
+        
+        # Servers report truncation at the top level or, in GeoJSON, under properties
+        truncated = (
+            features_json.get('exceededTransferLimit')
+            or (features_json.get('properties') or {}).get('exceededTransferLimit')
+        )
+        if truncated and len(features) < len(batch):
+            logger.error(f"Batch truncated: {len(features)} of {len(batch)} features")
+            return _incomplete_export_error(len(all_features), total_features)
+        
+        if not has_geometry:
+            features = [_table_row_to_feature(row) for row in features]
         all_features.extend(features)
     
     return {

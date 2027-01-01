@@ -110,7 +110,8 @@ export default function FilterOptions({
                            text-ink-100 placeholder:text-ink-600 font-mono text-sm
                            focus:border-ember-500/50 transition-colors"
               />
-              {metadata.extent && (
+              {/* The filter expects WGS84, and extents come in the layer's own projection */}
+              {metadata.extent?.spatialReference === 4326 && (
                 <button
                   onClick={() => {
                     const { xmin, ymin, xmax, ymax } = metadata.extent!
