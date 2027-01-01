@@ -205,15 +205,14 @@ refinement and O optional.
   tables or reports them as skipped.
 - S6, in part: a `parquet` extra, and `geopandas>=1.0`.
 
-### Step 2: Web fixes (Open, next)
+### Step 2: Web fixes (Partial)
 
 The API changes need a manual `sam deploy`.
 
-- C5: `web/lambda/handler.py` skips failed batches and still returns 200, writes
-  blank CSV lines for tables, and crashes on a null `maxRecordCount`. Fail the
-  request when a batch fails, and read `attributes` for tables.
-- C6: "Use layer extent" in `FilterOptions.tsx` sends native coordinates as WGS84.
-  Show it only for WGS84 layers, or remove it.
+- C5 (fixed, live after the next `sam deploy`): the API returns an error instead of a
+  partial file when a batch fails or is truncated, exports tables with their values,
+  and handles a null `maxRecordCount`.
+- C6 (fixed): "Use layer extent" appears only for WGS84 layers.
 - S1: accept only Esri layer URLs on public hosts, including after redirects. Add
   throttling and a concurrency cap, and stop returning raw exception text.
 - S2: the function stops at 29 seconds, but single requests may wait up to 120 and
@@ -228,7 +227,7 @@ The API changes need a manual `sam deploy`.
 Do this before the refactoring in step 5.
 
 - S7: `tests/test_export.py` (0.4.1) covers bulk export and every `fetch` format
-  except `.gdb`. Still open: Lambda tests, a marker for the one test that needs the
+  except `.gdb`, and `tests/test_lambda.py` covers API exports. Still open: a marker for the one test that needs the
   live network, and CI on Python 3.9 and a current version plus `next build`.
 
 ### Step 4: Visible failures (Open, 0.5.0)
